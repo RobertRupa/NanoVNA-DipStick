@@ -14,6 +14,8 @@ static void check(const char *name, bool condition) {
 
 int main(void) {
   uint32_t value = 0;
+  dtapi_scan_args_t scan;
+  char *scan_command[] = {"scan", "50000", "2700000000", "201"};
   check("minimum frequency and 2 points accepted",
         dtapi_scan_range_valid(50000U, 50001U, 2U, 50000U, 2700000000U));
   check("maximum H4 frequency and 201 points accepted",
@@ -35,6 +37,22 @@ int main(void) {
         dtapi_parse_uint32("999999999999999999999999999999999999999", &value) == DTAPI_UINT_RANGE);
   check("non-decimal argument rejected", dtapi_parse_uint32("50k", &value) == DTAPI_UINT_INVALID);
   check("sign rejected", dtapi_parse_uint32("-1", &value) == DTAPI_UINT_INVALID);
+  check("integer range accepted",
+        dtapi_parse_uint32_range("75", 50U, 75U, &value) == DTAPI_UINT_OK && value == 75U);
+  check("integer outside range rejected",
+        dtapi_parse_uint32_range("76", 50U, 75U, &value) == DTAPI_UINT_RANGE);
+
+  check("scan command arguments parsed as a validated request",
+        dtapi_parse_scan_args(4, scan_command, 1, 50000U, 2700000000U, &scan) == DTAPI_UINT_OK &&
+        scan.start == 50000U && scan.stop == 2700000000U && scan.points == 201U);
+  char *invalid_scan[] = {"scan", "50k", "2700000000", "201"};
+  check("invalid scan number distinguished from range errors",
+        dtapi_parse_scan_args(4, invalid_scan, 1, 50000U, 2700000000U, &scan) == DTAPI_UINT_INVALID);
+  char *out_of_range_scan[] = {"scan", "50000", "3000000000", "201"};
+  check("scan hardware limit reported as range error",
+        dtapi_parse_scan_args(4, out_of_range_scan, 1, 50000U, 2700000000U, &scan) == DTAPI_UINT_RANGE);
+  check("scan argument count validated before parsing",
+        dtapi_parse_scan_args(3, scan_command, 1, 50000U, 2700000000U, &scan) == DTAPI_UINT_INVALID);
 
   check("invalid CSV field delimiter rejected",
         !dtapi_csv_field_valid("bad,band") && !dtapi_csv_field_valid("bad\nband"));

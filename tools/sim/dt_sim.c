@@ -235,10 +235,7 @@ typedef struct { uint8_t flags; float delay; float loss_lo, loss_hi; freq_t f_lo
 #ifdef DTAPI
 #define DT_API_CABLE_POINTS 12
 #define DT_API_CAL_RANGE_COUNT 4
-#define DT_API_SSID_MAX_BYTES 32
-#define DT_API_IP_MAX_LENGTH 45
 enum { DT_API_WIFI_OFF, DT_API_WIFI_STA, DT_API_WIFI_AP, DT_API_WIFI_AP_STA, DT_API_WIFI_UNKNOWN };
-enum { DT_API_BT_DISABLED, DT_API_BT_NOT_INITIALIZED };
 enum { DT_API_SERIAL_IDLE, DT_API_SERIAL_BUSY };
 enum { DT_API_SOURCE_NONE, DT_API_SOURCE_WEBGUI, DT_API_SOURCE_TCP, DT_API_SOURCE_USB };
 enum {
@@ -250,10 +247,7 @@ typedef struct { uint16_t flags; uint8_t range, step, warning, complete, active;
 typedef struct { uint16_t seq, swr100; uint8_t band, curve_n; freq_t f_dip, f0, f1; } dt_api_saved_result_t;
 typedef struct { uint8_t band, valid; int32_t loss100; uint32_t impedance; } dt_api_choke_result_t;
 typedef struct {
-  uint8_t valid, wifi_mode, ssid_length, rssi_percent;
-  uint8_t bt_status, bt_state, serial_state, serial_source;
-  uint8_t ssid[DT_API_SSID_MAX_BYTES];
-  char webgui_ip[DT_API_IP_MAX_LENGTH + 1];
+  uint8_t valid, wifi_mode, rssi_percent, serial_state, serial_source;
 } dt_api_esp32_status_t;
 int dt_api_status_get(dt_api_esp32_status_t *status);
 #define osalSysLock() ((void)0)
@@ -597,6 +591,121 @@ static int green_px(int y0, int y1) {
   return n;
 }
 static void expect(const char *what, int ok) { printf("  %s %s\n", ok ? "ok  " : "FAIL", what); if (!ok) fails++; }
+#ifdef DTAPI
+static int wifi_layout_screenshots;
+static int status_pixel_is(int x, int y, dt_color_t color) {
+  if (x < 0 || x >= DT_W || y < 0 || y >= DT_H) return 0;
+  int px = DT_PX(x), py = DT_PX(y);
+  int r = ((color >> 11) & 31) * 255 / 31;
+  int g = ((color >> 5) & 63) * 255 / 63;
+  int b = (color & 31) * 255 / 31;
+  return fb[py][px][0] == r && fb[py][px][1] == g && fb[py][px][2] == b;
+}
+static int status_color_bounds(dt_color_t color, int x0, int x1, int *left, int *right) {
+  int r = ((color >> 11) & 31) * 255 / 31;
+  int g = ((color >> 5) & 63) * 255 / 63;
+  int b = (color & 31) * 255 / 31;
+  int count = 0;
+  *left = SIM_DW; *right = 0;
+  if (x0 < 0) x0 = 0;
+  if (x1 > DT_W) x1 = DT_W;
+  for (int y = DT_PX(1); y < DT_PX(DT_STATUS_H - 1); y++)
+    for (int x = DT_PX(x0); x < DT_PX(x1); x++)
+      if (fb[y][x][0] == r && fb[y][x][1] == g && fb[y][x][2] == b) {
+        if (x < *left) *left = x;
+        if (x + 1 > *right) *right = x + 1;
+        count++;
+      }
+  return count;
+}
+static void wifi_layout_test(void) {
+  dt_go(V_MULTI, 0); dt_build_model();
+  M.title = "MULTI-BAND SCAN"; M.help = 1; M.band = "20m"; M.cal = 1;
+  M.battery = -1; M.z75 = 0; M.theme = 0;
+  M.wifi_state = DT_WIFI_CONNECTED;
+  int wifi_right = DT_W - dt_text_width(&dt_font_small, M.band) - 12 -
+                   dt_text_width(&dt_font_small, "CAL OK") - 12;
+  int wifi_left = wifi_right - 26;
+#if DT_SMALL
+  int title_end = dt_title_end(&M);
+#else
+  int title_end = 26 + dt_text_width(&dt_font_small, M.title) + 14 + 17;
+#endif
+  expect("Wi-Fi cell is reserved after the right-hand status fields", wifi_left < wifi_right);
+  expect("title and help marker end before the Wi-Fi cell", title_end <= wifi_left);
+  const dt_color_t wifi_red = DT_RGB(240, 48, 48);
+  const dt_color_t wifi_blue = DT_RGB(48, 128, 240);
+  const dt_color_t wifi_green = DT_RGB(48, 192, 80);
+  const dt_color_t border = dt_themes[M.theme].border;
+  int signal[3], signal_left, signal_right;
+  const uint8_t rssi[] = {0, 40, 100};
+  for (int i = 0; i < 3; i++) {
+    M.wifi_rssi = rssi[i];
+    dt_screen_build(&M); dt_gfx_render(0, DT_H, spi_buffer, SPI_BUFFER_SIZE, dt_flush);
+    if (wifi_layout_screenshots) shot(i == 0 ? "wifi_connected_rssi0" : i == 1 ? "wifi_connected_rssi40" : "wifi_connected_rssi100");
+    signal[i] = status_color_bounds(wifi_green, wifi_left, wifi_right, &signal_left, &signal_right);
+    expect("connected Wi-Fi RSSI renders without display-list overflow", !dt_gfx_overflow());
+  }
+  expect("connected Wi-Fi signal strength grows with RSSI", signal[0] > 0 && signal[1] > signal[0] && signal[2] > signal[1]);
+  expect("Wi-Fi icon keeps 6-pixel cell padding on both sides",
+         signal_left == DT_PX(wifi_left + 6) && signal_right == DT_PX(wifi_left + 20));
+  expect("Wi-Fi cell separator aligns with the band cell boundary",
+         status_pixel_is(wifi_left, 3, border) && status_pixel_is(wifi_right, 3, border));
+  M.wifi_state = DT_WIFI_DISCONNECTED; M.wifi_rssi = 0;
+  dt_screen_build(&M); dt_gfx_render(0, DT_H, spi_buffer, SPI_BUFFER_SIZE, dt_flush);
+  if (wifi_layout_screenshots) shot("wifi_disconnected");
+  int red_left, red_right;
+  int red_pixels = status_color_bounds(wifi_red, wifi_left, wifi_right, &red_left, &red_right);
+  expect("disconnected Wi-Fi keeps its red crossed indicator", red_pixels > 6 && red_left >= DT_PX(wifi_left + 6) && red_right <= DT_PX(wifi_right - 6));
+  expect("disconnected Wi-Fi renders without display-list overflow", !dt_gfx_overflow());
+  M.wifi_state = DT_WIFI_AP; M.wifi_rssi = 0;
+  dt_screen_build(&M); dt_gfx_render(0, DT_H, spi_buffer, SPI_BUFFER_SIZE, dt_flush);
+  if (wifi_layout_screenshots) shot("wifi_ap");
+  int blue_left, blue_right;
+  int blue_pixels = status_color_bounds(wifi_blue, wifi_left, wifi_right, &blue_left, &blue_right);
+  expect("AP mode shows full blue signal independently of RSSI", blue_pixels > 0 && blue_left == DT_PX(wifi_left + 6) && blue_right == DT_PX(wifi_left + 20));
+  expect("AP Wi-Fi renders without display-list overflow", !dt_gfx_overflow());
+  M.title = "WIFI"; M.help = 0; M.wifi_state = DT_WIFI_HIDDEN;
+  dt_screen_build(&M); dt_gfx_render(0, DT_H, spi_buffer, SPI_BUFFER_SIZE, dt_flush);
+  if (wifi_layout_screenshots) shot("wifi_hidden");
+  int hidden_left, hidden_right;
+  expect("hidden Wi-Fi draws no icon or cell separator",
+         !status_color_bounds(wifi_red, wifi_left, wifi_right, &hidden_left, &hidden_right) &&
+         !status_color_bounds(wifi_blue, wifi_left, wifi_right, &hidden_left, &hidden_right) &&
+         !status_color_bounds(wifi_green, wifi_left, wifi_right, &hidden_left, &hidden_right) &&
+         !status_pixel_is(wifi_left, 3, border));
+  expect("hidden Wi-Fi renders without display-list overflow", !dt_gfx_overflow());
+#if DT_SMALL
+  M.title = "ANTENNA CHECK"; M.help = 1; M.band = "ADS-B 1090"; M.cal = 2;
+  M.wifi_state = DT_WIFI_CONNECTED; M.wifi_rssi = 100;
+  wifi_right = DT_W - dt_text_width(&dt_font_small, M.band) - 12 -
+               dt_text_width(&dt_font_small, "STARTER") - 12;
+  wifi_left = wifi_right - 26;
+  title_end = dt_title_end(&M);
+  dt_screen_build(&M); dt_gfx_render(0, DT_H, spi_buffer, SPI_BUFFER_SIZE, dt_flush);
+  if (wifi_layout_screenshots) shot("wifi_narrow_long_title");
+  expect("narrow-screen title shortens before Wi-Fi and long band cells", title_end <= wifi_left);
+  expect("narrow-screen Wi-Fi remains visible without overflow",
+         status_color_bounds(wifi_green, wifi_left, wifi_right, &signal_left, &signal_right) > 0 &&
+         !dt_gfx_overflow());
+  M.battery = 100; M.z75 = 1;
+  wifi_right -= dt_text_width(&dt_font_small, "100%") + 12;
+  wifi_right -= dt_text_width(&dt_font_small, "75 " OHM) + 12;
+  wifi_left = wifi_right - 26;
+  title_end = dt_title_end(&M);
+  dt_screen_build(&M); dt_gfx_render(0, DT_H, spi_buffer, SPI_BUFFER_SIZE, dt_flush);
+  if (wifi_layout_screenshots) shot("wifi_narrow_crowded");
+  int crowded_red_left, crowded_red_right, crowded_blue_left, crowded_blue_right;
+  expect("crowded narrow bar identifies when Wi-Fi cannot fit beside the title",
+         wifi_left < title_end);
+  expect("crowded narrow bar suppresses Wi-Fi instead of overlapping the title",
+         !status_color_bounds(wifi_red, wifi_left, wifi_right, &crowded_red_left, &crowded_red_right) &&
+         !status_color_bounds(wifi_blue, wifi_left, wifi_right, &crowded_blue_left, &crowded_blue_right) &&
+         !status_color_bounds(wifi_green, wifi_left, wifi_right, &signal_left, &signal_right) &&
+         !dt_gfx_overflow());
+#endif
+}
+#endif
 static void expect_view(int v, int sel) {
   char b[96]; snprintf(b, sizeof b, "view %s sel %d (got %s sel %d)", view_name[v], sel, view_name[U.view], U.sel);
   expect(b, U.active && U.view == v && (sel < 0 || U.sel == sel));
@@ -815,6 +924,9 @@ static int dt_sim_v2(void) {
   dt_go(V_ABOUT, 0);
 #endif
   help_pages();
+#ifdef DTAPI
+  wifi_layout_test();
+#endif
 
   printf("\n%s: %d failure(s)\n", fails ? "FAILED" : "ALL PASSED", fails);
   return fails != 0;
@@ -1380,6 +1492,20 @@ static void help_fits(const char *what, int view) {
 #endif
 
 int main(int argc, char **argv) {
+#ifdef DTAPI
+  expect("DTAPI reuses the 28px title font for large numeric readings",
+         dt_font_huge.g == dt_font_title.g && dt_font_huge.bits == dt_font_title.bits &&
+         dt_font_huge.height == dt_font_title.height);
+  if (argc > 1 && !strcmp(argv[1], "--wifi-layout-only")) {
+    wifi_layout_screenshots = 1;
+    dt_ui_start(); dt_render();
+    wifi_layout_test();
+    printf("\n%s: %d failure(s)\n", fails ? "FAILED" : "ALL PASSED", fails);
+    return fails != 0;
+  }
+#else
+  expect("regular builds retain the original 70px numeric font", dt_font_huge.height == 88);
+#endif
 #if defined(DT_FV2)
   return dt_sim_fv2();
 #elif defined(DT_V2)
@@ -3841,83 +3967,49 @@ int main(int argc, char **argv) {
 #ifdef DTAPI
   printf("20. Restricted DTAPI DipStick interface\n");
   {
-    char *status_args[] = {"status", "connected", "AP+STA", "4669656c642054657374", "80",
+    char *status_args[] = {"status", "AP+STA", "80", "busy", "webgui"};
+    char *invalid_rssi[] = {"status", "AP+STA", "81", "busy", "webgui"};
+    char *invalid_mode[] = {"status", "STA+AP", "80", "busy", "webgui"};
+    char *idle_args[] = {"status", "STA", "0", "idle", "none"};
+    char *ap_args[] = {"status", "AP", "0", "idle", "none"};
+    char *legacy_args[] = {"status", "connected", "AP+STA", "4669656c642054657374", "80",
                            "disabled", "not_initialized", "busy", "webgui", "192.168.4.1"};
-    char *invalid_rssi[] = {"status", "connected", "AP+STA", "4669656c642054657374", "81",
-                            "disabled", "not_initialized", "busy", "webgui", "192.168.4.1"};
-    char *invalid_ssid[] = {"status", "connected", "AP+STA", "4669zz", "80",
-                            "disabled", "not_initialized", "busy", "webgui", "192.168.4.1"};
-    char *idle_args[] = {"status", "connected", "STA", "-", "0", "disabled",
-                         "not_initialized", "idle", "none", "-"};
-    char *ap_args[] = {"status", "connected", "AP", "-", "0", "disabled",
-                       "not_initialized", "idle", "none", "-"};
-    char full_ssid[DT_API_SSID_MAX_BYTES * 2 + 3];
-    memset(full_ssid, 'a', DT_API_SSID_MAX_BYTES * 2);
-    full_ssid[DT_API_SSID_MAX_BYTES * 2] = 0;
-    char *full_ssid_args[] = {"status", "connected", "STA", full_ssid, "100",
-                              "disabled", "not_initialized", "busy", "tcp", "10.0.0.1"};
     dt_api_esp32_status_t status;
     expect("ESP32 status is unavailable until first update", dt_api_status_get(&status) < 0);
     dt_build_model();
     expect("Wi-Fi icon is hidden until an ESP32 status is received", M.wifi_state == DT_WIFI_HIDDEN);
     dt_render();
     expect("hidden Wi-Fi icon renders without display-list overflow", !dt_gfx_overflow());
-    int stored = dt_api_status_store(10, status_args);
-    expect("ESP32 DTAPI status decodes SSID and stores current fields in RAM",
+    int stored = dt_api_status_store(5, status_args);
+    expect("ESP32 DTAPI status stores the retained fields in RAM",
            stored == 0 && dt_api_status_get(&status) == 0 && status.valid &&
-           status.wifi_mode == DT_API_WIFI_AP_STA && status.ssid_length == 10 &&
-           memcmp(status.ssid, "Field Test", 10) == 0 && status.rssi_percent == 80 &&
-           status.bt_status == DT_API_BT_DISABLED && status.bt_state == DT_API_BT_NOT_INITIALIZED &&
-           status.serial_state == DT_API_SERIAL_BUSY && status.serial_source == DT_API_SOURCE_WEBGUI &&
-           strcmp(status.webgui_ip, "192.168.4.1") == 0);
+           status.wifi_mode == DT_API_WIFI_AP_STA && status.rssi_percent == 80 &&
+           status.serial_state == DT_API_SERIAL_BUSY && status.serial_source == DT_API_SOURCE_WEBGUI);
     dt_build_model();
-    expect("connected Wi-Fi status reaches the display model with RSSI",
+    expect("Wi-Fi status reaches the display model as connected based on RSSI",
            M.wifi_state == DT_WIFI_CONNECTED && M.wifi_rssi == 80);
     dt_render();
     expect("connected Wi-Fi signal renders without display-list overflow", !dt_gfx_overflow());
-    dt_go(V_MULTI, 0); dt_build_model();
-    M.title = "MULTI-BAND SCAN"; M.help = 1; M.band = "20m"; M.cal = 1;
-    M.wifi_state = DT_WIFI_CONNECTED; M.wifi_rssi = 80;
-    dt_screen_build(&M); dt_gfx_render(0, DT_H, spi_buffer, SPI_BUFFER_SIZE, dt_flush);
-    int title_green = 0, title_right = 33 + dt_text_width(&dt_font_small, M.title);
-    for (int y = 0; y < DT_STATUS_H; y++)
-      for (int x = 33; x < title_right && x < SIM_DW; x++)
-        if (fb[y][x][1] > fb[y][x][0] + 60 && fb[y][x][1] > fb[y][x][2] + 60) title_green++;
-    expect("connected Wi-Fi icon does not cover the MULTI-BAND SCAN title", title_green == 0);
-    int title_end = 26 + dt_text_width(&dt_font_small, M.title) + 14 + 17;
-    int wifi_left = SIM_DW;
-    for (int y = 0; y < DT_STATUS_H; y++)
-      for (int x = title_end; x < SIM_DW; x++)
-        if (fb[y][x][1] > fb[y][x][0] + 60 && fb[y][x][1] > fb[y][x][2] + 60 && x < wifi_left)
-          wifi_left = x;
-    expect("Wi-Fi icon has the battery cell's 6-pixel left padding", wifi_left == title_end + 6);
+    wifi_layout_test();
     expect("invalid ESP32 status is rejected without replacing the last snapshot",
-           dt_api_status_store(10, invalid_rssi) < 0 && dt_api_status_get(&status) == 0 &&
-           status.rssi_percent == 80 && status.serial_state == DT_API_SERIAL_BUSY &&
-           strcmp(status.webgui_ip, "192.168.4.1") == 0);
-    expect("invalid SSID hex is rejected without replacing the last snapshot",
-           dt_api_status_store(10, invalid_ssid) < 0 && dt_api_status_get(&status) == 0 &&
-           status.ssid_length == 10 && memcmp(status.ssid, "Field Test", 10) == 0);
-    int full_ssid_ok = dt_api_status_store(10, full_ssid_args) == 0 && dt_api_status_get(&status) == 0 &&
-                       status.ssid_length == DT_API_SSID_MAX_BYTES && status.ssid[31] == 0xaa;
-    full_ssid[DT_API_SSID_MAX_BYTES * 2] = 'a';
-    full_ssid[DT_API_SSID_MAX_BYTES * 2 + 1] = 'a';
-    full_ssid[DT_API_SSID_MAX_BYTES * 2 + 2] = 0;
-    int oversized_ssid_rejected = dt_api_status_store(10, full_ssid_args) < 0 &&
-                                  dt_api_status_get(&status) == 0 && status.ssid_length == DT_API_SSID_MAX_BYTES;
-    expect("ESP32 status accepts a maximum-length SSID and boundedly rejects oversized input",
-           full_ssid_ok && oversized_ssid_rejected);
-    expect("ESP32 status accepts idle state, no station, and missing WebGUI IP",
-           dt_api_status_store(10, idle_args) == 0 && dt_api_status_get(&status) == 0 &&
-           status.wifi_mode == DT_API_WIFI_STA && status.ssid_length == 0 &&
-           status.rssi_percent == 0 && status.serial_state == DT_API_SERIAL_IDLE &&
-           status.serial_source == DT_API_SOURCE_NONE && strcmp(status.webgui_ip, "-") == 0);
+           dt_api_status_store(5, invalid_rssi) < 0 && dt_api_status_get(&status) == 0 &&
+           status.rssi_percent == 80 && status.serial_state == DT_API_SERIAL_BUSY);
+    expect("invalid Wi-Fi mode is rejected without replacing the last snapshot",
+           dt_api_status_store(5, invalid_mode) < 0 && dt_api_status_get(&status) == 0 &&
+           status.wifi_mode == DT_API_WIFI_AP_STA && status.rssi_percent == 80);
+    expect("legacy status payload with removed metadata is rejected",
+           dt_api_status_store(10, legacy_args) < 0 && dt_api_status_get(&status) == 0 &&
+           status.wifi_mode == DT_API_WIFI_AP_STA && status.rssi_percent == 80);
+    expect("ESP32 status accepts idle station state",
+           dt_api_status_store(5, idle_args) == 0 && dt_api_status_get(&status) == 0 &&
+           status.wifi_mode == DT_API_WIFI_STA && status.rssi_percent == 0 &&
+           status.serial_state == DT_API_SERIAL_IDLE && status.serial_source == DT_API_SOURCE_NONE);
     dt_build_model();
     expect("unassociated station status reaches the display model as disconnected",
            M.wifi_state == DT_WIFI_DISCONNECTED && M.wifi_rssi == 0);
     dt_render();
     expect("disconnected Wi-Fi indicator renders without display-list overflow", !dt_gfx_overflow());
-    expect("ESP32 AP mode status is accepted", dt_api_status_store(10, ap_args) == 0);
+    expect("ESP32 AP mode status is accepted", dt_api_status_store(5, ap_args) == 0);
     dt_build_model();
     expect("AP mode reaches the display model independently of station RSSI",
            M.wifi_state == DT_WIFI_AP && M.wifi_rssi == 0);
@@ -3929,7 +4021,7 @@ int main(int argc, char **argv) {
     expect("ESP32 status expires after 20 seconds without an update", dt_api_status_get(&status) < 0);
     dt_build_model();
     expect("expired ESP32 status hides the Wi-Fi icon", M.wifi_state == DT_WIFI_HIDDEN);
-    expect("a fresh ESP32 update restores status", dt_api_status_store(10, ap_args) == 0 &&
+    expect("a fresh ESP32 update restores status", dt_api_status_store(5, ap_args) == 0 &&
            dt_api_status_get(&status) == 0 && status.wifi_mode == DT_API_WIFI_AP);
   }
   {

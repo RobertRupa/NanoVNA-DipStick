@@ -178,6 +178,10 @@ CSRC = $(STARTUPSRC) \
        main.c common.c si5351.c tlv320aic3204.c dsp.c plot.c ui.c lcd.c data_storage.c hardware.c vna_math.c \
        vna_modules/dt_gfx.c vna_modules/dt_fonts.c vna_modules/dt_screens.c
 
+ifeq ($(DTAPI),1)
+ CSRC += vna_modules/dtapi.c vna_modules/dtapi_commands.c
+endif
+
 # C++ sources that can be compiled in ARM or THUMB mode depending on the global
 # setting.
 CPPSRC =
@@ -298,10 +302,10 @@ endif
  UDEFS += -DDTAPI
 endif
 # H4: a "PC link" row in Settings, USB or the serial port, as Lite has (#252), and a "Serial speed"
-# row. Off until the next H4 version turns it on: make TARGET=F303 PCLINK=1
+# row. Enable it with PCLINK=1, or automatically in the DTAPI build so its serial link can be configured.
 # Ignored for Lite, which always has the row: there it would move the saved PC link flag.
 ifeq ($(TARGET),F303)
-ifeq ($(PCLINK),1)
+ifneq ($(filter 1,$(PCLINK) $(DTAPI)),)
  UDEFS+= -DDT_H4_PCLINK
 endif
 endif

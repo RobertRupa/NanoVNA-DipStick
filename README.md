@@ -225,6 +225,9 @@ Advanced tools. Start/stop frequencies are in Hz; Choke rows include signed
 dB × 100 and impedance in ohms. SWR, Smith, and R + jX use the same calibrated
 scan data. These commands complement scans, tuning, band selection, calibration,
 cable/coax measurements, and saved results.
+For the full command reference, response records, C entry points, and examples,
+see the [DTAPI reference](docs/DTAPI.md).
+
 To fit the H4's protected part-A flash region, this build omits the overlapping
 legacy shell commands (`scan`, `data`, `frequencies`) and optional diagnostics
 (`scan_bin`, `dump`, `color`, `transform`, `info`); use the DTAPI commands for

@@ -168,13 +168,12 @@ enum { S_THEME, S_JOG, S_TOUCH, S_REF, S_ITU, S_ABOUT, S_COUNT, S_BRIGHT = S_COU
 // start at S_COUNT's own number so the last one stays inside M.items[].
 enum { S_THEME, S_SCREEN, S_JOG, S_TOUCH, S_REF, S_ITU, S_DFU, S_ABOUT, S_COUNT, S_BRIGHT = S_COUNT, S_GEN, S_BACKUP, S_RESTORE };
 #elif defined(DT_H4_PCLINK)
-// H4 with the PC link row: USB or the board's serial pads, the stock CONNECTION setting, as on Lite,
-// and the stock SERIAL SPEED
+// H4 with the PC link row: USB or the board's serial pads, and the stock SERIAL SPEED
 enum { S_THEME, S_BRIGHT, S_SCREEN, S_JOG, S_TOUCH, S_REF, S_ITU, S_GEN, S_LINK, S_SPEED, S_BACKUP, S_RESTORE, S_DFU, S_ABOUT, S_COUNT };
 #else
 enum { S_THEME, S_BRIGHT, S_SCREEN, S_JOG, S_TOUCH, S_REF, S_ITU, S_GEN, S_BACKUP, S_RESTORE, S_DFU,
 #ifdef DTAPI
-       S_LINK,
+       S_LINK, S_SPEED
 #endif
        S_ABOUT, S_COUNT };
 #endif
@@ -911,9 +910,12 @@ static void dt_build_model(void) {
   if (dt_api_status_get(&esp32_status) == 0) {
     M.wifi_state = DT_WIFI_DISCONNECTED;
     M.wifi_rssi = esp32_status.rssi_percent;
-    if (esp32_status.ssid_length) M.wifi_state = DT_WIFI_CONNECTED;
-    else if (esp32_status.wifi_mode == DT_API_WIFI_AP || esp32_status.wifi_mode == DT_API_WIFI_AP_STA)
+    if (esp32_status.wifi_mode == DT_API_WIFI_AP ||
+        (esp32_status.wifi_mode == DT_API_WIFI_AP_STA && esp32_status.rssi_percent == 0))
       M.wifi_state = DT_WIFI_AP;
+    else if ((esp32_status.wifi_mode == DT_API_WIFI_STA ||
+              esp32_status.wifi_mode == DT_API_WIFI_AP_STA) && esp32_status.rssi_percent > 0)
+      M.wifi_state = DT_WIFI_CONNECTED;
   }
 #endif
   M.sel = U.sel;
@@ -3980,12 +3982,6 @@ static bool dt_api_status_expire(void) {
   return expired;
 }
 
-static int dt_api_status_hex(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  return -1;
-}
-
 static int dt_api_status_wifi(const char *mode) {
   if (strcmp(mode, "OFF") == 0) return DT_API_WIFI_OFF;
   if (strcmp(mode, "STA") == 0) return DT_API_WIFI_STA;
@@ -4009,70 +4005,33 @@ static int dt_api_status_rssi(const char *text, uint8_t *rssi) {
   return 0;
 }
 
-static int dt_api_status_ip(const char *text, char ip[DT_API_IP_MAX_LENGTH + 1]) {
-  size_t length = strlen(text);
-  bool separator = false;
-  if (length == 1 && text[0] == '-') {
-    ip[0] = '-'; ip[1] = 0;
-    return 0;
-  }
-  if (length == 0 || length > DT_API_IP_MAX_LENGTH) return -1;
-  for (size_t i = 0; i < length; i++) {
-    char c = text[i];
-    if (c == '.' || c == ':') separator = true;
-    else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return -1;
-  }
-  if (!separator) return -1;
-  memcpy(ip, text, length + 1);
-  return 0;
-}
-
 int dt_api_status_store(int argc, char *argv[]) {
   dt_api_esp32_status_t next = {0};
-  size_t ssid_hex_length;
-  if (argc != 10 || argv == NULL) return -1;
+  if (argc != 5 || argv == NULL) return -1;
   for (int i = 0; i < argc; i++) if (argv[i] == NULL) return -1;
-  if (strcmp(argv[0], "status") != 0 || strcmp(argv[1], "connected") != 0) return -1;
+  if (strcmp(argv[0], "status") != 0) return -1;
 
-  int wifi_mode = dt_api_status_wifi(argv[2]);
-  if (wifi_mode < 0 || dt_api_status_rssi(argv[4], &next.rssi_percent) < 0 ||
-      strcmp(argv[5], "disabled") != 0 || strcmp(argv[6], "not_initialized") != 0 ||
-      dt_api_status_ip(argv[9], next.webgui_ip) < 0)
+  int wifi_mode = dt_api_status_wifi(argv[1]);
+  if (wifi_mode < 0 || dt_api_status_rssi(argv[2], &next.rssi_percent) < 0)
     return -1;
   next.wifi_mode = (uint8_t)wifi_mode;
-  next.bt_status = DT_API_BT_DISABLED;
-  next.bt_state = DT_API_BT_NOT_INITIALIZED;
 
-  if (strcmp(argv[7], "idle") == 0) {
-    if (strcmp(argv[8], "none") != 0) return -1;
+  if (strcmp(argv[3], "idle") == 0) {
+    if (strcmp(argv[4], "none") != 0) return -1;
     next.serial_state = DT_API_SERIAL_IDLE;
     next.serial_source = DT_API_SOURCE_NONE;
-  } else if (strcmp(argv[7], "busy") == 0) {
+  } else if (strcmp(argv[3], "busy") == 0) {
     next.serial_state = DT_API_SERIAL_BUSY;
-    if (strcmp(argv[8], "webgui") == 0) next.serial_source = DT_API_SOURCE_WEBGUI;
-    else if (strcmp(argv[8], "tcp") == 0) next.serial_source = DT_API_SOURCE_TCP;
-    else if (strcmp(argv[8], "usb") == 0) next.serial_source = DT_API_SOURCE_USB;
+    if (strcmp(argv[4], "webgui") == 0) next.serial_source = DT_API_SOURCE_WEBGUI;
+    else if (strcmp(argv[4], "tcp") == 0) next.serial_source = DT_API_SOURCE_TCP;
+    else if (strcmp(argv[4], "usb") == 0) next.serial_source = DT_API_SOURCE_USB;
     else return -1;
   } else return -1;
-
-  if (strcmp(argv[3], "-") != 0) {
-    ssid_hex_length = strlen(argv[3]);
-    if (ssid_hex_length == 0 || ssid_hex_length > DT_API_SSID_MAX_BYTES * 2 || (ssid_hex_length & 1)) return -1;
-    if (next.wifi_mode == DT_API_WIFI_OFF || next.wifi_mode == DT_API_WIFI_AP) return -1;
-    next.ssid_length = (uint8_t)(ssid_hex_length / 2);
-    for (size_t i = 0; i < ssid_hex_length; i += 2) {
-      int high = dt_api_status_hex(argv[3][i]);
-      int low = dt_api_status_hex(argv[3][i + 1]);
-      if (high < 0 || low < 0) return -1;
-      next.ssid[i / 2] = (uint8_t)((high << 4) | low);
-    }
-  } else if (next.rssi_percent != 0) return -1;
 
   next.valid = 1;
   osalSysLock();
   bool redraw = !dt_esp32_status.valid || dt_esp32_status.wifi_mode != next.wifi_mode ||
-                dt_esp32_status.rssi_percent != next.rssi_percent ||
-                dt_esp32_status.ssid_length != next.ssid_length;
+                dt_esp32_status.rssi_percent != next.rssi_percent;
   dt_esp32_status = next;
   dt_esp32_status_time = chVTGetSystemTimeX();
   if (redraw) U.dirty = true;
@@ -4184,9 +4143,6 @@ static void dt_api_cal_copy(dt_api_calibration_t *state) {
 }
 
 int dt_api_select_band(int band, int region, int mode) {
-  if (band < 0 || band >= DT_BAND_COUNT || region < DT_ITU_R1 || region > DT_ITU_R3 ||
-      mode < DT_MODE_BAND || mode >= DT_MODE_COUNT)
-    return -2;
   int old_region = dt_itu;
   dt_itu_apply(region);
   if (mode != DT_MODE_BAND && dt_mode_target(band, mode) == 0) {
@@ -4206,8 +4162,7 @@ int dt_api_select_band(int band, int region, int mode) {
 }
 
 int dt_api_cal_begin(int range) {
-  if (range < 0 || range > DT_CAL_PRESETS || (range == DT_CAL_PRESETS && dt_band < 0))
-    return -1;
+  if (range == DT_CAL_PRESETS && dt_band < 0) return -1;
   dt_cal_begin((uint8_t)range);
   return 0;
 }
@@ -4217,7 +4172,7 @@ void dt_api_cal_status(dt_api_calibration_t *state) {
 }
 
 int dt_api_cal_collect(int step, dt_api_calibration_t *state) {
-  if (step < 0 || step > 2 || step != U.cal_step || U.view != V_CAL_STEP || U.cal_busy)
+  if (step != U.cal_step || U.view != V_CAL_STEP || U.cal_busy)
     return -1;
   dt_cal_measure();
   dt_api_cal_copy(state);

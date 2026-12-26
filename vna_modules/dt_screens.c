@@ -100,6 +100,9 @@ static int status_cells_x(const dt_model_t *m) {
   if (m->z75) r -= dt_text_width(&dt_font_small, "75 " OHM) + 12;
   if (m->cal >= 0) r -= dt_text_width(&dt_font_small, m->cal == 2 ? "STARTER" : m->cal ? "CAL OK" : "NO CAL") + 12;
   if (m->band) r -= dt_text_width(&dt_font_small, m->band) + 12;
+#ifdef DTAPI
+  if (m->wifi_state != DT_WIFI_HIDDEN) r -= 26;
+#endif
   return r;
 }
 
@@ -197,8 +200,11 @@ static void status_bar(const dt_model_t *m) {
                        m->wifi_state == DT_WIFI_AP ? blue : red;
     int bars = m->wifi_state == DT_WIFI_AP ? 5 :
                m->wifi_state == DT_WIFI_CONNECTED ? m->wifi_rssi / 20 : 0;
-    int cx = left_end + 13;
-    if (r - left_end >= 26) {
+    int wifi_x = r - 26;
+    if (wifi_x >= left_end) {
+      r = wifi_x;
+      int cx = wifi_x + 13;
+      dt_vline(wifi_x, 0, h, 1, T->border);
       dt_rect(cx - 1, h - 5, 3, 2, color);
       for (int i = 0; i < 5; i++) {
         int height = 3 + i * 2;
